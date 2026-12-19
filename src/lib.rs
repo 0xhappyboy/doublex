@@ -1,10 +1,5 @@
 use std::ops::{Add, Mul, Sub};
-#[macro_export]
-macro_rules! doublex {
-    ($v:expr) => {
-        Doublex::new($v)
-    };
-}
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Doublex {
     /// Integer part (left of decimal point).
@@ -13,88 +8,109 @@ pub struct Doublex {
     pub right: u64,
 }
 impl Doublex {
+    const SCALE: u128 = 1_000_000_000;
+    const SCALE_SQ: u128 = 1_000_000_000_000_000_000;
+    const MAX_LEFT: u128 = u64::MAX as u128;
+    /// Create from f64.
     pub fn new(v: f64) -> Self {
         let left = v.abs() as u64;
         let right = ((v.abs() - left as f64) * 1_000_000_000.0).round() as u64;
         Self { left, right }
     }
+    /// Convert to f64.
     pub fn to_f64(&self) -> f64 {
         self.left as f64 + self.right as f64 / 1_000_000_000.0
     }
+    /// Zero value.
     pub fn zero() -> Self {
         Self { left: 0, right: 0 }
     }
+    /// One value.
     pub fn one() -> Self {
         Self { left: 1, right: 0 }
     }
+    /// Whether this is zero.
     pub fn is_zero(&self) -> bool {
         self.left == 0 && self.right == 0
     }
+    /// Saturating add. Caps at u64::MAX for the integer part.
     pub fn add(self, other: Self) -> Self {
-        let right_sum = self.right + other.right;
-        let carry = right_sum / 1_000_000_000;
-        let right = right_sum % 1_000_000_000;
-        let left = self.left + other.left + carry;
+        let right_sum = self.right as u128 + other.right as u128;
+        let carry = right_sum / Self::SCALE;
+        let right = (right_sum % Self::SCALE) as u64;
+        let left = (self.left as u128 + other.left as u128 + carry).min(Self::MAX_LEFT) as u64;
         Self { left, right }
     }
+    /// Saturating subtract. If self < other, returns zero.
     pub fn sub(self, other: Self) -> Self {
-        let (left, right) = if self.right >= other.right {
-            (self.left - other.left, self.right - other.right)
-        } else {
-            (
-                self.left - other.left - 1,
-                1_000_000_000 + self.right - other.right,
-            )
-        };
-        Self { left, right }
-    }
-    pub fn mul(self, other: Self) -> Self {
-        let a = self.left as u128 * 1_000_000_000 + self.right as u128;
-        let b = other.left as u128 * 1_000_000_000 + other.right as u128;
-        let product = a * b;
-        let left = (product / 1_000_000_000_000_000_000) as u64;
-        let right = ((product / 1_000_000_000) % 1_000_000_000) as u64;
-        Self { left, right }
-    }
-    pub fn scale(self, k: u64) -> Self {
-        let total = (self.left as u128 * 1_000_000_000 + self.right as u128) * k as u128;
-        let left = (total / 1_000_000_000) as u64;
-        let right = (total % 1_000_000_000) as u64;
-        Self { left, right }
-    }
-    pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        if self.left != other.left {
-            self.left.cmp(&other.left)
-        } else {
-            self.right.cmp(&other.right)
+        if self.lt(&other) {
+            return Self::zero();
         }
+        let (left, right) = if self.right >= other.right { (self.left - other.left, self.right - other.right) } else { (self.left - other.left - 1, Self::SCALE as u64 + self.right - other.right) };
+        Self { left, right }
     }
+    /// Saturating multiply. Uses u128 intermediates and caps the integer part.
+    pub fn mul(self, other: Self) -> Self {
+        let a = self.left as u128 * Self::SCALE + self.right as u128;
+        let b = other.left as u128 * Self::SCALE + other.right as u128;
+        let product = match a.checked_mul(b) {
+            Some(p) => p,
+            None => return Self { left: u64::MAX, right: 0 },
+        };
+        let left = (product / Self::SCALE_SQ).min(Self::MAX_LEFT) as u64;
+        let right = ((product / Self::SCALE) % Self::SCALE) as u64;
+        Self { left, right }
+    }
+    /// Saturating scale by a u64 integer.
+    pub fn scale(self, k: u64) -> Self {
+        let total = self.left as u128 * Self::SCALE + self.right as u128;
+        let scaled = match total.checked_mul(k as u128) {
+            Some(v) => v,
+            None => return Self { left: u64::MAX, right: 0 },
+        };
+        let left = (scaled / Self::SCALE).min(Self::MAX_LEFT) as u64;
+        let right = (scaled % Self::SCALE) as u64;
+        Self { left, right }
+    }
+    /// Compare two Doublex.
+    pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if self.left != other.left { self.left.cmp(&other.left) } else { self.right.cmp(&other.right) }
+    }
+    /// Whether self < other.
     pub fn lt(&self, other: &Self) -> bool {
         self.cmp(other) == std::cmp::Ordering::Less
     }
+    /// Whether self <= other.
     pub fn le(&self, other: &Self) -> bool {
         self.cmp(other) != std::cmp::Ordering::Greater
     }
+    /// Whether self > other.
     pub fn gt(&self, other: &Self) -> bool {
         self.cmp(other) == std::cmp::Ordering::Greater
     }
+    /// Whether self >= other.
     pub fn ge(&self, other: &Self) -> bool {
         self.cmp(other) != std::cmp::Ordering::Less
     }
+    /// Minimum of two Doublex.
     pub fn min(self, other: Self) -> Self {
         if self.lt(&other) { self } else { other }
     }
+    /// Maximum of two Doublex.
     pub fn max(self, other: Self) -> Self {
         if self.gt(&other) { self } else { other }
     }
+    /// Absolute value (already positive, returns self).
     pub fn abs(self) -> Self {
         self
     }
+    /// Square root (approximated via f64).
     pub fn sqrt(&self) -> Self {
         let v = self.to_f64();
         let r = v.sqrt();
         Self::new(r)
     }
+    /// Power by u32 exponent (saturating through repeated mul).
     pub fn pow(self, exp: u32) -> Self {
         let mut result = Self::one();
         for _ in 0..exp {
@@ -119,5 +135,102 @@ impl Mul for Doublex {
     type Output = Self;
     fn mul(self, other: Self) -> Self {
         self.mul(other)
+    }
+}
+/// Create a Doublex from a float literal.
+#[macro_export]
+macro_rules! doublex {
+    ($v:expr) => {
+        $crate::Doublex::new($v)
+    };
+}
+/// atomic wrapper around Doublex.
+pub struct AtomicDoublex {
+    locked: AtomicBool,
+    left: AtomicU64,
+    right: AtomicU64,
+}
+impl AtomicDoublex {
+    /// Create a new AtomicDoublex.
+    pub fn new(v: Doublex) -> Self {
+        Self { locked: AtomicBool::new(false), left: AtomicU64::new(v.left), right: AtomicU64::new(v.right) }
+    }
+    fn acquire(&self) {
+        while self.locked.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            std::hint::spin_loop();
+        }
+    }
+    fn release(&self) {
+        self.locked.store(false, Ordering::Release);
+    }
+    fn load_unlocked(&self) -> Doublex {
+        Doublex { left: self.left.load(Ordering::Relaxed), right: self.right.load(Ordering::Relaxed) }
+    }
+    fn store_unlocked(&self, v: Doublex) {
+        self.left.store(v.left, Ordering::Relaxed);
+        self.right.store(v.right, Ordering::Relaxed);
+    }
+    /// Load the current value.
+    pub fn load(&self, _order: Ordering) -> Doublex {
+        self.acquire();
+        let v = self.load_unlocked();
+        self.release();
+        v
+    }
+    /// Store a new value.
+    pub fn store(&self, v: Doublex, _order: Ordering) {
+        self.acquire();
+        self.store_unlocked(v);
+        self.release();
+    }
+    /// Swap with a new value, returning the previous one.
+    pub fn swap(&self, v: Doublex, _order: Ordering) -> Doublex {
+        self.acquire();
+        let prev = self.load_unlocked();
+        self.store_unlocked(v);
+        self.release();
+        prev
+    }
+    /// Compare and exchange.
+    pub fn compare_exchange(&self, current: Doublex, new: Doublex, _success: Ordering, _failure: Ordering) -> Result<Doublex, Doublex> {
+        self.acquire();
+        let prev = self.load_unlocked();
+        let result = if prev == current {
+            self.store_unlocked(new);
+            Ok(prev)
+        } else {
+            Err(prev)
+        };
+        self.release();
+        result
+    }
+    /// Atomic fetch-add, returning the previous value.
+    pub fn fetch_add(&self, v: Doublex, order: Ordering) -> Doublex {
+        self.fetch_update(|cur| Some(cur.add(v)), order, order).expect("fetch_add closure always returns Some")
+    }
+    /// Atomic fetch-sub, returning the previous value.
+    pub fn fetch_sub(&self, v: Doublex, order: Ordering) -> Doublex {
+        self.fetch_update(|cur| Some(cur.sub(v)), order, order).expect("fetch_sub closure always returns Some")
+    }
+    /// Atomic fetch-mul, returning the previous value.
+    pub fn fetch_mul(&self, v: Doublex, order: Ordering) -> Doublex {
+        self.fetch_update(|cur| Some(cur.mul(v)), order, order).expect("fetch_mul closure always returns Some")
+    }
+    /// Generic update.
+    pub fn fetch_update<F>(&self, mut f: F, _set_order: Ordering, _fetch_order: Ordering) -> Result<Doublex, Doublex>
+    where
+        F: FnMut(Doublex) -> Option<Doublex>,
+    {
+        self.acquire();
+        let prev = self.load_unlocked();
+        let result = match f(prev) {
+            Some(new) => {
+                self.store_unlocked(new);
+                Ok(prev)
+            }
+            None => Err(prev),
+        };
+        self.release();
+        result
     }
 }
