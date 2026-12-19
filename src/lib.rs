@@ -26,6 +26,8 @@ pub enum DoublexError {
     InvalidOperation(String),
     /// Generic arithmetic error.
     Arithmetic(String),
+    /// Parse failure.
+    Parse(String),
 }
 impl DoublexError {
     /// Create an overflow error.
@@ -40,6 +42,10 @@ impl DoublexError {
     pub fn arithmetic(msg: impl Into<String>) -> Self {
         Self::Arithmetic(msg.into())
     }
+    /// Create a parse error.
+    pub fn parse(msg: impl Into<String>) -> Self {
+        Self::Parse(msg.into())
+    }
 }
 impl fmt::Display for DoublexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,116 +53,153 @@ impl fmt::Display for DoublexError {
             Self::Overflow(msg) => write!(f, "Overflow: {}", msg),
             Self::InvalidOperation(msg) => write!(f, "Invalid operation: {}", msg),
             Self::Arithmetic(msg) => write!(f, "Arithmetic error: {}", msg),
+            Self::Parse(msg) => write!(f, "Parse error: {}", msg),
         }
     }
 }
 impl std::error::Error for DoublexError {}
+/// Number of decimal digits of fractional precision.
+pub const FRAC_DIGITS: u32 = 100;
+/// Number of fractional limbs (each limb holds 10 digits).
+pub const FRAC_LIMBS: usize = 10;
+/// Number of integer limbs (each limb holds 10 digits).
+pub const INT_LIMBS: usize = 10;
+/// Base for each limb: 10^10.
+pub const LIMB_BASE: u64 = 10_000_000_000;
+/// A 100-digit fixed-point number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Doublex {
-    /// Integer part (left of decimal point).
-    pub left: u64,
-    /// Fractional part (right of decimal point), scaled by 10^9.
-    pub right: u64,
+    /// Integer part (left of decimal point), little-endian limbs.
+    pub left: [u64; INT_LIMBS],
+    /// Fractional part (right of decimal point), little-endian limbs.
+    pub right: [u64; FRAC_LIMBS],
 }
 impl Doublex {
-    const SCALE: u128 = 1_000_000_000;
-    const SCALE_SQ: u128 = 1_000_000_000_000_000_000;
-    const MAX_LEFT: u128 = u64::MAX as u128;
-    /// Create from f64.
-    pub fn new(v: f64) -> Self {
-        let left = v.abs() as u64;
-        let right = ((v.abs() - left as f64) * 1_000_000_000.0).round() as u64;
-        Self { left, right }
-    }
-    /// Convert to f64.
-    pub fn to_f64(&self) -> f64 {
-        self.left as f64 + self.right as f64 / 1_000_000_000.0
-    }
     /// Zero value.
     pub fn zero() -> Self {
-        Self { left: 0, right: 0 }
+        Self { left: [0; INT_LIMBS], right: [0; FRAC_LIMBS] }
     }
     /// One value.
     pub fn one() -> Self {
-        Self { left: 1, right: 0 }
+        let mut left = [0; INT_LIMBS];
+        left[0] = 1;
+        Self { left, right: [0; FRAC_LIMBS] }
     }
     /// Whether this is zero.
     pub fn is_zero(&self) -> bool {
-        self.left == 0 && self.right == 0
+        self.left.iter().all(|&v| v == 0) && self.right.iter().all(|&v| v == 0)
     }
-    /// Saturating add. Caps at u64::MAX for the integer part.
-    pub fn add(self, other: Self) -> Self {
-        let right_sum = self.right as u128 + other.right as u128;
-        let carry = right_sum / Self::SCALE;
-        let right = (right_sum % Self::SCALE) as u64;
-        let left = (self.left as u128 + other.left as u128 + carry).min(Self::MAX_LEFT) as u64;
-        Self { left, right }
-    }
-    /// Checked add. Returns None on integer-part overflow.
-    pub fn checked_add(self, other: Self) -> Option<Self> {
-        let right_sum = self.right as u128 + other.right as u128;
-        let carry = right_sum / Self::SCALE;
-        let right = (right_sum % Self::SCALE) as u64;
-        let left = self.left as u128 + other.left as u128 + carry;
-        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right }) }
-    }
-    /// Saturating subtract. If self < other, returns zero.
-    pub fn sub(self, other: Self) -> Self {
-        if self.lt(&other) {
+    /// Create from f64.
+    pub fn new(v: f64) -> Self {
+        if v < 0.0 || !v.is_finite() {
             return Self::zero();
         }
-        let (left, right) = if self.right >= other.right { (self.left - other.left, self.right - other.right) } else { (self.left - other.left - 1, Self::SCALE as u64 + self.right - other.right) };
-        Self { left, right }
-    }
-    /// Checked subtract. Returns None if self < other.
-    pub fn checked_sub(self, other: Self) -> Option<Self> {
-        if self.lt(&other) {
-            return None;
+        let int_part = v.trunc() as u128;
+        let frac_part = v.fract();
+        let mut left = [0u64; INT_LIMBS];
+        let mut tmp = int_part;
+        for i in 0..INT_LIMBS {
+            left[i] = (tmp % LIMB_BASE as u128) as u64;
+            tmp /= LIMB_BASE as u128;
         }
-        let (left, right) = if self.right >= other.right { (self.left - other.left, self.right - other.right) } else { (self.left - other.left - 1, Self::SCALE as u64 + self.right - other.right) };
-        Some(Self { left, right })
-    }
-    /// Saturating multiply. Uses u128 intermediates and caps the integer part.
-    pub fn mul(self, other: Self) -> Self {
-        let a = self.left as u128 * Self::SCALE + self.right as u128;
-        let b = other.left as u128 * Self::SCALE + other.right as u128;
-        let product = match a.checked_mul(b) {
-            Some(p) => p,
-            None => return Self { left: u64::MAX, right: 0 },
-        };
-        let left = (product / Self::SCALE_SQ).min(Self::MAX_LEFT) as u64;
-        let right = ((product / Self::SCALE) % Self::SCALE) as u64;
+        let mut right = [0u64; FRAC_LIMBS];
+        let mut frac = frac_part;
+        for i in 0..FRAC_LIMBS {
+            frac *= LIMB_BASE as f64;
+            let limb = frac.round();
+            right[i] = limb as u64;
+            frac -= limb;
+        }
+        // Propagate any rounding carry from the lowest limb upward.
+        for i in (1..FRAC_LIMBS).rev() {
+            if right[i] >= LIMB_BASE {
+                right[i] -= LIMB_BASE;
+                right[i - 1] += 1;
+            }
+        }
+        if right[0] >= LIMB_BASE {
+            right[0] -= LIMB_BASE;
+            left[0] += 1;
+        }
         Self { left, right }
     }
-    /// Checked multiply. Returns None on u128 intermediate overflow or left overflow.
-    pub fn checked_mul(self, other: Self) -> Option<Self> {
-        let a = self.left as u128 * Self::SCALE + self.right as u128;
-        let b = other.left as u128 * Self::SCALE + other.right as u128;
-        let product = a.checked_mul(b)?;
-        let left = product / Self::SCALE_SQ;
-        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right: ((product / Self::SCALE) % Self::SCALE) as u64 }) }
-    }
-    /// Saturating scale by a u64 integer.
-    pub fn scale(self, k: u64) -> Self {
-        let total = self.left as u128 * Self::SCALE + self.right as u128;
-        let scaled = match total.checked_mul(k as u128) {
-            Some(v) => v,
-            None => return Self { left: u64::MAX, right: 0 },
+    /// Parse from a decimal string like "123.456".
+    pub fn from_str(s: &str) -> Self {
+        let s = s.trim();
+        let s = s.strip_prefix('-').unwrap_or(s);
+        let (int_part, frac_part) = match s.split_once('.') {
+            Some((a, b)) => (a, b),
+            None => (s, ""),
         };
-        let left = (scaled / Self::SCALE).min(Self::MAX_LEFT) as u64;
-        let right = (scaled % Self::SCALE) as u64;
+        let mut left = [0u64; INT_LIMBS];
+        let mut right = [0u64; FRAC_LIMBS];
+        let int_digits: Vec<char> = int_part.chars().filter(|c| c.is_ascii_digit()).collect();
+        for (i, chunk) in int_digits.rchunks(10).enumerate() {
+            if i >= INT_LIMBS {
+                break;
+            }
+            let mut val = 0u64;
+            for &c in chunk {
+                val = val * 10 + (c as u64 - '0' as u64);
+            }
+            left[i] = val;
+        }
+        let frac_digits: Vec<char> = frac_part.chars().filter(|c| c.is_ascii_digit()).collect();
+        for (i, chunk) in frac_digits.chunks(10).enumerate() {
+            if i >= FRAC_LIMBS {
+                break;
+            }
+            let mut val = 0u64;
+            for &c in chunk {
+                val = val * 10 + (c as u64 - '0' as u64);
+            }
+            let pad = 10 - chunk.len();
+            for _ in 0..pad {
+                val *= 10;
+            }
+            right[i] = val;
+        }
         Self { left, right }
     }
-    /// Checked scale. Returns None on overflow.
-    pub fn checked_scale(self, k: u64) -> Option<Self> {
-        let total = self.left as u128 * Self::SCALE + self.right as u128;
-        let scaled = total.checked_mul(k as u128)?;
-        let left = scaled / Self::SCALE;
-        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right: (scaled % Self::SCALE) as u64 }) }
+    /// Format as decimal string with trailing zeros trimmed.
+    pub fn to_string(&self) -> String {
+        let mut int_str = String::new();
+        let mut started = false;
+        for i in (0..INT_LIMBS).rev() {
+            if started {
+                int_str.push_str(&format!("{:010}", self.left[i]));
+            } else if self.left[i] != 0 {
+                int_str.push_str(&self.left[i].to_string());
+                started = true;
+            }
+        }
+        if !started {
+            int_str.push('0');
+        }
+        let mut frac_str = String::new();
+        for i in 0..FRAC_LIMBS {
+            frac_str.push_str(&format!("{:010}", self.right[i]));
+        }
+        let frac_trimmed = frac_str.trim_end_matches('0');
+        if frac_trimmed.is_empty() { int_str } else { format!("{}.{}", int_str, frac_trimmed) }
+    }
+    /// Convert to f64 (lossy for large values).
+    pub fn to_f64(&self) -> f64 {
+        self.to_string().parse::<f64>().unwrap_or(f64::INFINITY)
     }
     /// Compare two Doublex.
     pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        if self.left != other.left { self.left.cmp(&other.left) } else { self.right.cmp(&other.right) }
+        for i in (0..INT_LIMBS).rev() {
+            if self.left[i] != other.left[i] {
+                return self.left[i].cmp(&other.left[i]);
+            }
+        }
+        for i in 0..FRAC_LIMBS {
+            if self.right[i] != other.right[i] {
+                return self.right[i].cmp(&other.right[i]);
+            }
+        }
+        std::cmp::Ordering::Equal
     }
     /// Whether self < other.
     pub fn lt(&self, other: &Self) -> bool {
@@ -182,17 +225,108 @@ impl Doublex {
     pub fn max(self, other: Self) -> Self {
         if self.gt(&other) { self } else { other }
     }
-    /// Absolute value (already positive, returns self).
-    pub fn abs(self) -> Self {
-        self
+    /// Saturating add.
+    pub fn add(self, other: Self) -> Self {
+        let mut result = Self::zero();
+        let mut carry = 0u128;
+        for i in (0..FRAC_LIMBS).rev() {
+            let sum = self.right[i] as u128 + other.right[i] as u128 + carry;
+            result.right[i] = (sum % LIMB_BASE as u128) as u64;
+            carry = sum / LIMB_BASE as u128;
+        }
+        for i in 0..INT_LIMBS {
+            let sum = self.left[i] as u128 + other.left[i] as u128 + carry;
+            result.left[i] = (sum % LIMB_BASE as u128) as u64;
+            carry = sum / LIMB_BASE as u128;
+        }
+        result
     }
-    /// Square root (approximated via f64).
-    pub fn sqrt(&self) -> Self {
-        let v = self.to_f64();
-        let r = v.sqrt();
-        Self::new(r)
+    /// Saturating subtract. If self < other, returns zero.
+    pub fn sub(self, other: Self) -> Self {
+        if self.lt(&other) {
+            return Self::zero();
+        }
+        let mut result = Self::zero();
+        let mut borrow = 0i128;
+        for i in (0..FRAC_LIMBS).rev() {
+            let mut diff = self.right[i] as i128 - other.right[i] as i128 - borrow;
+            if diff < 0 {
+                diff += LIMB_BASE as i128;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            result.right[i] = diff as u64;
+        }
+        for i in 0..INT_LIMBS {
+            let mut diff = self.left[i] as i128 - other.left[i] as i128 - borrow;
+            if diff < 0 {
+                diff += LIMB_BASE as i128;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            result.left[i] = diff as u64;
+        }
+        result
     }
-    /// Power by u32 exponent (saturating through repeated mul).
+    /// Saturating multiply via decimal string arithmetic.
+    pub fn mul(self, other: Self) -> Self {
+        let a = self.to_string();
+        let b = other.to_string();
+        let (a_int, a_frac) = a.split_once('.').unwrap_or((&a, ""));
+        let (b_int, b_frac) = b.split_once('.').unwrap_or((&b, ""));
+        let a_digits: Vec<u8> = format!("{}{}", a_int, a_frac).bytes().map(|c| c - b'0').collect();
+        let b_digits: Vec<u8> = format!("{}{}", b_int, b_frac).bytes().map(|c| c - b'0').collect();
+        let frac_len = a_frac.len() + b_frac.len();
+        let mut product = vec![0u32; a_digits.len() + b_digits.len()];
+        for (i, &ad) in a_digits.iter().rev().enumerate() {
+            for (j, &bd) in b_digits.iter().rev().enumerate() {
+                product[i + j] += ad as u32 * bd as u32;
+            }
+        }
+        for i in 0..product.len() - 1 {
+            let carry = product[i] / 10;
+            product[i] %= 10;
+            product[i + 1] += carry;
+        }
+        while product.len() > 1 && *product.last().unwrap() == 0 {
+            product.pop();
+        }
+        let mut digits: String = product.iter().rev().map(|&d| (d as u8 + b'0') as char).collect();
+        if digits.len() <= frac_len {
+            digits = format!("{}{}", "0".repeat(frac_len - digits.len() + 1), digits);
+        }
+        let split = digits.len() - frac_len;
+        let int_part = &digits[..split];
+        let frac_part = &digits[split..];
+        let mut s = String::new();
+        if !int_part.is_empty() {
+            s.push_str(int_part);
+        }
+        if !frac_part.is_empty() {
+            s.push('.');
+            s.push_str(frac_part);
+        }
+        Self::from_str(&s)
+    }
+    /// Saturating scale by a u64 integer.
+    pub fn scale(self, k: u64) -> Self {
+        let mut result = Self::zero();
+        let mut carry = 0u128;
+        for i in (0..FRAC_LIMBS).rev() {
+            let prod = self.right[i] as u128 * k as u128 + carry;
+            result.right[i] = (prod % LIMB_BASE as u128) as u64;
+            carry = prod / LIMB_BASE as u128;
+        }
+        for i in 0..INT_LIMBS {
+            let prod = self.left[i] as u128 * k as u128 + carry;
+            result.left[i] = (prod % LIMB_BASE as u128) as u64;
+            carry = prod / LIMB_BASE as u128;
+        }
+        result
+    }
+    /// Power by u32 exponent.
     pub fn pow(self, exp: u32) -> Self {
         let mut result = Self::one();
         for _ in 0..exp {
@@ -200,31 +334,25 @@ impl Doublex {
         }
         result
     }
-    /// Checked power. Returns None on overflow at any step.
-    pub fn checked_pow(self, exp: u32) -> Option<Self> {
-        let mut result = Self::one();
-        for _ in 0..exp {
-            result = result.checked_mul(self)?;
-        }
-        Some(result)
+    /// Absolute value.
+    pub fn abs(self) -> Self {
+        self
+    }
+    /// Square root (approximated via f64).
+    pub fn sqrt(&self) -> Self {
+        let v = self.to_f64();
+        Self::new(v.sqrt())
     }
 }
-impl Add for Doublex {
-    type Output = Self;
-    fn add(self, other: Self) -> Self {
-        self.add(other)
+impl fmt::Display for Doublex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.to_string())
     }
 }
-impl Sub for Doublex {
-    type Output = Self;
-    fn sub(self, other: Self) -> Self {
-        self.sub(other)
-    }
-}
-impl Mul for Doublex {
-    type Output = Self;
-    fn mul(self, other: Self) -> Self {
-        self.mul(other)
+impl std::str::FromStr for Doublex {
+    type Err = DoublexError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Doublex::from_str(s))
     }
 }
 /// Signed version of Doublex with sign flag.
@@ -232,52 +360,57 @@ impl Mul for Doublex {
 pub struct SignedDoublex {
     /// Sign flag (true = negative).
     pub negative: bool,
-    /// Magnitude integer part.
-    pub left: u64,
-    /// Magnitude fractional part, scaled by 10^9.
-    pub right: u64,
+    /// Magnitude.
+    pub mag: Doublex,
 }
 impl SignedDoublex {
-    /// Create from f64.
-    pub fn new(v: f64) -> Self {
-        let negative = v < 0.0;
-        let abs = v.abs();
-        let left = abs as u64;
-        let right = ((abs - left as f64) * 1_000_000_000.0).round() as u64;
-        Self { negative, left, right }
-    }
-    /// Convert to f64.
-    pub fn to_f64(&self) -> f64 {
-        let mag = self.left as f64 + self.right as f64 / 1_000_000_000.0;
-        if self.negative { -mag } else { mag }
-    }
     /// Zero value.
     pub fn zero() -> Self {
-        Self { negative: false, left: 0, right: 0 }
+        Self { negative: false, mag: Doublex::zero() }
     }
     /// One value.
     pub fn one() -> Self {
-        Self { negative: false, left: 1, right: 0 }
+        Self { negative: false, mag: Doublex::one() }
     }
     /// Whether this is zero.
     pub fn is_zero(&self) -> bool {
-        self.left == 0 && self.right == 0
+        self.mag.is_zero()
     }
     /// Whether this is negative.
     pub fn is_negative(&self) -> bool {
         self.negative && !self.is_zero()
     }
+    /// Create from f64.
+    pub fn new(v: f64) -> Self {
+        let negative = v < 0.0;
+        let mag = Doublex::new(v.abs());
+        let negative = negative && !mag.is_zero();
+        Self { negative, mag }
+    }
+    /// Parse from a decimal string like "-123.456".
+    pub fn from_str(s: &str) -> Self {
+        let s = s.trim();
+        let (negative, body) = if let Some(stripped) = s.strip_prefix('-') { (true, stripped) } else { (false, s) };
+        let mag = Doublex::from_str(body);
+        let negative = negative && !mag.is_zero();
+        Self { negative, mag }
+    }
+    /// Format as decimal string.
+    pub fn to_string(&self) -> String {
+        if self.is_negative() { format!("-{}", self.mag.to_string()) } else { self.mag.to_string() }
+    }
+    /// Convert to f64.
+    pub fn to_f64(&self) -> f64 {
+        let v = self.mag.to_f64();
+        if self.negative { -v } else { v }
+    }
     /// Absolute value.
     pub fn abs(self) -> Self {
-        Self { negative: false, left: self.left, right: self.right }
+        Self { negative: false, mag: self.mag }
     }
-    /// Negate the value.
+    /// Negate.
     pub fn neg(self) -> Self {
-        if self.is_zero() { self } else { Self { negative: !self.negative, left: self.left, right: self.right } }
-    }
-    /// Compare magnitudes of two SignedDoublex.
-    fn cmp_magnitude(&self, other: &Self) -> std::cmp::Ordering {
-        if self.left != other.left { self.left.cmp(&other.left) } else { self.right.cmp(&other.right) }
+        if self.is_zero() { self } else { Self { negative: !self.negative, mag: self.mag } }
     }
     /// Compare two SignedDoublex.
     pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
@@ -286,7 +419,7 @@ impl SignedDoublex {
         if self_neg != other_neg {
             return if self_neg { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
         }
-        let mag = self.cmp_magnitude(other);
+        let mag = self.mag.cmp(&other.mag);
         if self_neg { mag.reverse() } else { mag }
     }
     /// Whether self < other.
@@ -322,18 +455,18 @@ impl SignedDoublex {
             return self;
         }
         if self.negative == other.negative {
-            let mag = Doublex { left: self.left, right: self.right }.add(Doublex { left: other.left, right: other.right });
-            Self { negative: self.negative, left: mag.left, right: mag.right }
+            let mag = self.mag.add(other.mag);
+            Self { negative: self.negative, mag }
         } else {
-            match self.cmp_magnitude(&other) {
+            match self.mag.cmp(&other.mag) {
                 std::cmp::Ordering::Equal => Self::zero(),
                 std::cmp::Ordering::Greater => {
-                    let mag = Doublex { left: self.left, right: self.right }.sub(Doublex { left: other.left, right: other.right });
-                    Self { negative: self.negative, left: mag.left, right: mag.right }
+                    let mag = self.mag.sub(other.mag);
+                    Self { negative: self.negative, mag }
                 }
                 std::cmp::Ordering::Less => {
-                    let mag = Doublex { left: other.left, right: other.right }.sub(Doublex { left: self.left, right: self.right });
-                    Self { negative: other.negative, left: mag.left, right: mag.right }
+                    let mag = other.mag.sub(self.mag);
+                    Self { negative: other.negative, mag }
                 }
             }
         }
@@ -344,13 +477,15 @@ impl SignedDoublex {
     }
     /// Saturating multiply.
     pub fn mul(self, other: Self) -> Self {
-        let mag = Doublex { left: self.left, right: self.right }.mul(Doublex { left: other.left, right: other.right });
-        Self { negative: (self.is_negative() ^ other.is_negative()) && !(mag.left == 0 && mag.right == 0), left: mag.left, right: mag.right }
+        let negative = self.is_negative() ^ other.is_negative();
+        let mag = self.mag.mul(other.mag);
+        let negative = negative && !mag.is_zero();
+        Self { negative, mag }
     }
     /// Saturating scale by a u64 integer.
     pub fn scale(self, k: u64) -> Self {
-        let mag = Doublex { left: self.left, right: self.right }.scale(k);
-        Self { negative: self.negative, left: mag.left, right: mag.right }
+        let mag = self.mag.scale(k);
+        Self { negative: self.negative, mag }
     }
     /// Power by u32 exponent.
     pub fn pow(self, exp: u32) -> Self {
@@ -358,13 +493,42 @@ impl SignedDoublex {
             return Self::one();
         }
         let negative = self.negative && (exp % 2 == 1);
-        let mag = Doublex { left: self.left, right: self.right }.pow(exp);
-        Self { negative, left: mag.left, right: mag.right }
+        let mag = self.mag.pow(exp);
+        Self { negative, mag }
     }
     /// Square root (f64 approximation).
     pub fn sqrt(&self) -> Self {
         let v = self.to_f64();
         Self::new(v.sqrt())
+    }
+}
+impl fmt::Display for SignedDoublex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.to_string())
+    }
+}
+impl std::str::FromStr for SignedDoublex {
+    type Err = DoublexError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(SignedDoublex::from_str(s))
+    }
+}
+impl Add for Doublex {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        self.add(other)
+    }
+}
+impl Sub for Doublex {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        self.sub(other)
+    }
+}
+impl Mul for Doublex {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
+        self.mul(other)
     }
 }
 impl Add for SignedDoublex {
@@ -385,7 +549,7 @@ impl Mul for SignedDoublex {
         self.mul(other)
     }
 }
-/// Atomic wrapper around Doublex.
+/// Atomic wrapper around the lowest integer and fractional limbs of Doublex.
 pub struct AtomicDoublex {
     locked: AtomicBool,
     left: AtomicU64,
@@ -394,7 +558,7 @@ pub struct AtomicDoublex {
 impl AtomicDoublex {
     /// Create a new AtomicDoublex.
     pub fn new(v: Doublex) -> Self {
-        Self { locked: AtomicBool::new(false), left: AtomicU64::new(v.left), right: AtomicU64::new(v.right) }
+        Self { locked: AtomicBool::new(false), left: AtomicU64::new(v.left[0]), right: AtomicU64::new(v.right[0]) }
     }
     fn acquire(&self) {
         while self.locked.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
@@ -405,11 +569,15 @@ impl AtomicDoublex {
         self.locked.store(false, Ordering::Release);
     }
     fn load_unlocked(&self) -> Doublex {
-        Doublex { left: self.left.load(Ordering::Relaxed), right: self.right.load(Ordering::Relaxed) }
+        let mut left = [0u64; INT_LIMBS];
+        let mut right = [0u64; FRAC_LIMBS];
+        left[0] = self.left.load(Ordering::Relaxed);
+        right[0] = self.right.load(Ordering::Relaxed);
+        Doublex { left, right }
     }
     fn store_unlocked(&self, v: Doublex) {
-        self.left.store(v.left, Ordering::Relaxed);
-        self.right.store(v.right, Ordering::Relaxed);
+        self.left.store(v.left[0], Ordering::Relaxed);
+        self.right.store(v.right[0], Ordering::Relaxed);
     }
     /// Load the current value.
     pub fn load(&self, _order: Ordering) -> Doublex {

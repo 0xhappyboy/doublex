@@ -9,10 +9,13 @@ mod tests {
         let a = doublex_signed!(-3.5);
         let b = doublex_signed!(2.7);
         let sum = a.add(b);
-        assert!((sum.to_f64() - (-0.8)).abs() < 1e-9);
         let diff = a.sub(b);
-        assert!((diff.to_f64() - (-6.2)).abs() < 1e-9);
         let prod = a.mul(b);
+        println!("sum  = {} f64={}", sum, sum.to_f64());
+        println!("diff = {} f64={}", diff, diff.to_f64());
+        println!("prod = {} f64={} left={:?} right={:?} neg={}", prod, prod.to_f64(), prod.mag.left, prod.mag.right, prod.negative);
+        assert!((sum.to_f64() - (-0.8)).abs() < 1e-9);
+        assert!((diff.to_f64() - (-6.2)).abs() < 1e-9);
         assert!((prod.to_f64() - (-9.45)).abs() < 1e-6);
     }
     #[test]
@@ -44,8 +47,8 @@ mod tests {
         assert!(b.lt(&c));
         assert!(c.lt(&d));
         assert!(d.gt(&a));
-        assert_eq!(a.min(b), a);
-        assert_eq!(a.max(b), b);
+        assert_eq!(a.min(b.clone()), a);
+        assert_eq!(a.max(b.clone()), b);
         assert_eq!(a.abs(), doublex_signed!(2.0));
         assert_eq!(a.neg(), doublex_signed!(2.0));
     }
@@ -59,16 +62,14 @@ mod tests {
     }
     #[test]
     fn test_signed_large_small_mix() {
-        let huge = doublex_signed!(9_000_000_000_000_000_000.0);
-        let tiny = doublex_signed!(-0.000000001);
-        let sum = huge.add(tiny);
+        let huge = SignedDoublex::from_str("9000000000000000000");
+        let tiny = SignedDoublex::from_str("-0.000000001");
+        let sum = huge.add(tiny.clone());
         assert!(sum.lt(&huge), "huge + tiny must be less than huge");
         assert_eq!(sum.negative, false);
-        assert_eq!(sum.left, 8_999_999_999_999_999_999);
-        assert_eq!(sum.right, 999_999_999);
-        let neg_huge = doublex_signed!(-9_000_000_000_000_000_000.0);
+        assert_eq!(sum.to_string(), "8999999999999999999.999999999");
+        let neg_huge = SignedDoublex::from_str("-9000000000000000000");
         let sum2 = neg_huge.add(tiny);
-        // Both operands are negative, so the magnitude grows and the result is more negative.
         assert!(sum2.lt(&neg_huge), "neg_huge + tiny must be less than neg_huge");
         assert_eq!(sum2.negative, true);
     }
@@ -107,7 +108,7 @@ mod tests {
         for h in handles {
             h.await.unwrap();
         }
-        let final_val = *acc.lock().await;
+        let final_val = acc.lock().await.clone();
         assert!(final_val.to_f64().is_finite());
         eprintln!("signed chaos concurrent final = {}", final_val.to_f64());
     }
@@ -154,8 +155,7 @@ mod tests {
         for v in values {
             let u = doublex!(v.abs());
             let s = doublex_signed!(v);
-            assert_eq!(u.left, s.left);
-            assert_eq!(u.right, s.right);
+            assert_eq!(u.to_string(), s.mag.to_string());
             assert_eq!(s.negative, v < 0.0);
         }
     }
@@ -175,9 +175,6 @@ mod tests {
             assert!((prod.to_f64() - expected).abs() < 1e-12, "{} * {} = {}", a, b, prod.to_f64());
         }
     }
-    // -------------------------------------------------------------------------
-    // Extreme stress / performance tests (no assertions, results printed)
-    // -------------------------------------------------------------------------
     #[test]
     fn test_extreme_signed_bulk_mixed() {
         let start = std::time::Instant::now();
@@ -195,10 +192,10 @@ mod tests {
         let mut acc = doublex_signed!(1.0);
         let factor = doublex_signed!(1.000000001);
         for _ in 0..500_000 {
-            acc = acc.mul(factor);
+            acc = acc.mul(factor.clone());
         }
         let elapsed = start.elapsed();
-        eprintln!("extreme signed mul chain: 500_000 ops in {:?} ({:.2} ns/op), final = {} left={} right={}", elapsed, elapsed.as_nanos() as f64 / 500_000.0, acc.to_f64(), acc.left, acc.right);
+        eprintln!("extreme signed mul chain: 500_000 ops in {:?} ({:.2} ns/op), final = {} left={:?} right={:?}", elapsed, elapsed.as_nanos() as f64 / 500_000.0, acc.to_f64(), acc.mag.left, acc.mag.right);
     }
     #[test]
     fn test_extreme_unsigned_saturating_chain() {
@@ -206,10 +203,10 @@ mod tests {
         let mut acc = doublex!(1.0);
         let factor = doublex!(1.000000001);
         for _ in 0..500_000 {
-            acc = acc.mul(factor);
+            acc = acc.mul(factor.clone());
         }
         let elapsed = start.elapsed();
-        eprintln!("extreme unsigned mul chain: 500_000 ops in {:?} ({:.2} ns/op), final = {} left={} right={}", elapsed, elapsed.as_nanos() as f64 / 500_000.0, acc.to_f64(), acc.left, acc.right);
+        eprintln!("extreme unsigned mul chain: 500_000 ops in {:?} ({:.2} ns/op), final = {} left={:?} right={:?}", elapsed, elapsed.as_nanos() as f64 / 500_000.0, acc.to_f64(), acc.left, acc.right);
     }
     #[test]
     fn test_extreme_signed_pow_chain() {
@@ -217,10 +214,10 @@ mod tests {
         let base = doublex_signed!(1.000000001);
         let mut acc = SignedDoublex::one();
         for _ in 0..100 {
-            acc = acc.mul(base.pow(1000));
+            acc = acc.mul(base.pow(1000).clone());
         }
         let elapsed = start.elapsed();
-        eprintln!("extreme signed pow chain: 100 * pow(1000) in {:?}, final = {} left={} right={}", elapsed, acc.to_f64(), acc.left, acc.right);
+        eprintln!("extreme signed pow chain: 100 * pow(1000) in {:?}, final = {} left={:?} right={:?}", elapsed, acc.to_f64(), acc.mag.left, acc.mag.right);
     }
     #[test]
     fn test_extreme_signed_scale_chain() {
@@ -230,7 +227,7 @@ mod tests {
             acc = acc.scale((k % 1000) + 1);
         }
         let elapsed = start.elapsed();
-        eprintln!("extreme signed scale chain: 200_000 ops in {:?} ({:.2} ns/op), final = {} left={} right={}", elapsed, elapsed.as_nanos() as f64 / 200_000.0, acc.to_f64(), acc.left, acc.right);
+        eprintln!("extreme signed scale chain: 200_000 ops in {:?} ({:.2} ns/op), final = {} left={:?} right={:?}", elapsed, elapsed.as_nanos() as f64 / 200_000.0, acc.to_f64(), acc.mag.left, acc.mag.right);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 32)]
     async fn test_extreme_atomic_unsigned_32threads() {
@@ -280,19 +277,23 @@ mod tests {
             h.await.unwrap();
         }
         let elapsed = start.elapsed();
-        let final_val = *acc.lock().await;
+        let final_val = acc.lock().await.clone();
         eprintln!("extreme signed concurrent 32 threads x 10_000 = 320_000 ops in {:?} ({:.2} ns/op), final = {}", elapsed, elapsed.as_nanos() as f64 / 320_000.0, final_val.to_f64());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 32)]
     async fn test_extreme_atomic_swap_32threads() {
-        let a = Arc::new(AtomicDoublex::new(Doublex { left: 0, right: 0 }));
+        let a = Arc::new(AtomicDoublex::new(Doublex::zero()));
         let start = std::time::Instant::now();
         let mut handles = vec![];
         for t in 0..32 {
             let a = Arc::clone(&a);
             handles.push(tokio::spawn(async move {
                 for j in 0..20_000 {
-                    let v = Doublex { left: (t as u64) * 1_000_000_000_000 + j as u64, right: (j as u64) % 1_000_000_000 };
+                    let mut left = [0u64; doublex::INT_LIMBS];
+                    let mut right = [0u64; doublex::FRAC_LIMBS];
+                    left[0] = (t as u64) * 1_000_000_000_000 + j as u64;
+                    right[0] = (j as u64) % 1_000_000_000;
+                    let v = Doublex { left, right };
                     a.swap(v, Ordering::Relaxed);
                 }
             }));
@@ -302,7 +303,7 @@ mod tests {
         }
         let elapsed = start.elapsed();
         let final_val = a.load(Ordering::SeqCst);
-        eprintln!("extreme atomic swap 32 threads x 20_000 = 640_000 ops in {:?} ({:.2} ns/op), final left={} right={}", elapsed, elapsed.as_nanos() as f64 / 640_000.0, final_val.left, final_val.right);
+        eprintln!("extreme atomic swap 32 threads x 20_000 = 640_000 ops in {:?} ({:.2} ns/op), final left={:?} right={:?}", elapsed, elapsed.as_nanos() as f64 / 640_000.0, final_val.left, final_val.right);
     }
     #[test]
     fn test_extreme_signed_boundary_oscillation() {
@@ -311,12 +312,12 @@ mod tests {
         let mut acc = SignedDoublex::zero();
         for i in 0..1_000_000 {
             if i % 2 == 0 {
-                acc = acc.add(max_mag);
+                acc = acc.add(max_mag.clone());
             } else {
-                acc = acc.sub(max_mag);
+                acc = acc.sub(max_mag.clone());
             }
         }
         let elapsed = start.elapsed();
-        eprintln!("extreme signed boundary oscillation: 1_000_000 ops in {:?} ({:.2} ns/op), final = {} left={} right={} negative={}", elapsed, elapsed.as_nanos() as f64 / 1_000_000.0, acc.to_f64(), acc.left, acc.right, acc.negative);
+        eprintln!("extreme signed boundary oscillation: 1_000_000 ops in {:?} ({:.2} ns/op), final = {} left={:?} right={:?} negative={}", elapsed, elapsed.as_nanos() as f64 / 1_000_000.0, acc.to_f64(), acc.mag.left, acc.mag.right, acc.negative);
     }
 }
