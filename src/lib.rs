@@ -1,6 +1,20 @@
 use std::fmt;
 use std::ops::{Add, Mul, Sub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+/// Create a Doublex from a float literal.
+#[macro_export]
+macro_rules! doublex {
+    ($v:expr) => {
+        $crate::Doublex::new($v)
+    };
+}
+/// Create a signed Doublex from a float literal.
+#[macro_export]
+macro_rules! doublex_signed {
+    ($v:expr) => {
+        $crate::SignedDoublex::new($v)
+    };
+}
 /// Result type for doublex library operations.
 pub type DoublexResult<T> = std::result::Result<T, DoublexError>;
 /// Error type for doublex library operations.
@@ -213,12 +227,163 @@ impl Mul for Doublex {
         self.mul(other)
     }
 }
-/// Create a Doublex from a float literal.
-#[macro_export]
-macro_rules! doublex {
-    ($v:expr) => {
-        $crate::Doublex::new($v)
-    };
+/// Signed version of Doublex with sign flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SignedDoublex {
+    /// Sign flag (true = negative).
+    pub negative: bool,
+    /// Magnitude integer part.
+    pub left: u64,
+    /// Magnitude fractional part, scaled by 10^9.
+    pub right: u64,
+}
+impl SignedDoublex {
+    /// Create from f64.
+    pub fn new(v: f64) -> Self {
+        let negative = v < 0.0;
+        let abs = v.abs();
+        let left = abs as u64;
+        let right = ((abs - left as f64) * 1_000_000_000.0).round() as u64;
+        Self { negative, left, right }
+    }
+    /// Convert to f64.
+    pub fn to_f64(&self) -> f64 {
+        let mag = self.left as f64 + self.right as f64 / 1_000_000_000.0;
+        if self.negative { -mag } else { mag }
+    }
+    /// Zero value.
+    pub fn zero() -> Self {
+        Self { negative: false, left: 0, right: 0 }
+    }
+    /// One value.
+    pub fn one() -> Self {
+        Self { negative: false, left: 1, right: 0 }
+    }
+    /// Whether this is zero.
+    pub fn is_zero(&self) -> bool {
+        self.left == 0 && self.right == 0
+    }
+    /// Whether this is negative.
+    pub fn is_negative(&self) -> bool {
+        self.negative && !self.is_zero()
+    }
+    /// Absolute value.
+    pub fn abs(self) -> Self {
+        Self { negative: false, left: self.left, right: self.right }
+    }
+    /// Negate the value.
+    pub fn neg(self) -> Self {
+        if self.is_zero() { self } else { Self { negative: !self.negative, left: self.left, right: self.right } }
+    }
+    /// Compare magnitudes of two SignedDoublex.
+    fn cmp_magnitude(&self, other: &Self) -> std::cmp::Ordering {
+        if self.left != other.left { self.left.cmp(&other.left) } else { self.right.cmp(&other.right) }
+    }
+    /// Compare two SignedDoublex.
+    pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let self_neg = self.is_negative();
+        let other_neg = other.is_negative();
+        if self_neg != other_neg {
+            return if self_neg { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+        }
+        let mag = self.cmp_magnitude(other);
+        if self_neg { mag.reverse() } else { mag }
+    }
+    /// Whether self < other.
+    pub fn lt(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Less
+    }
+    /// Whether self <= other.
+    pub fn le(&self, other: &Self) -> bool {
+        self.cmp(other) != std::cmp::Ordering::Greater
+    }
+    /// Whether self > other.
+    pub fn gt(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Greater
+    }
+    /// Whether self >= other.
+    pub fn ge(&self, other: &Self) -> bool {
+        self.cmp(other) != std::cmp::Ordering::Less
+    }
+    /// Minimum of two SignedDoublex.
+    pub fn min(self, other: Self) -> Self {
+        if self.lt(&other) { self } else { other }
+    }
+    /// Maximum of two SignedDoublex.
+    pub fn max(self, other: Self) -> Self {
+        if self.gt(&other) { self } else { other }
+    }
+    /// Saturating add.
+    pub fn add(self, other: Self) -> Self {
+        if self.is_zero() {
+            return other;
+        }
+        if other.is_zero() {
+            return self;
+        }
+        if self.negative == other.negative {
+            let mag = Doublex { left: self.left, right: self.right }.add(Doublex { left: other.left, right: other.right });
+            Self { negative: self.negative, left: mag.left, right: mag.right }
+        } else {
+            match self.cmp_magnitude(&other) {
+                std::cmp::Ordering::Equal => Self::zero(),
+                std::cmp::Ordering::Greater => {
+                    let mag = Doublex { left: self.left, right: self.right }.sub(Doublex { left: other.left, right: other.right });
+                    Self { negative: self.negative, left: mag.left, right: mag.right }
+                }
+                std::cmp::Ordering::Less => {
+                    let mag = Doublex { left: other.left, right: other.right }.sub(Doublex { left: self.left, right: self.right });
+                    Self { negative: other.negative, left: mag.left, right: mag.right }
+                }
+            }
+        }
+    }
+    /// Saturating subtract.
+    pub fn sub(self, other: Self) -> Self {
+        self.add(other.neg())
+    }
+    /// Saturating multiply.
+    pub fn mul(self, other: Self) -> Self {
+        let mag = Doublex { left: self.left, right: self.right }.mul(Doublex { left: other.left, right: other.right });
+        Self { negative: (self.is_negative() ^ other.is_negative()) && !(mag.left == 0 && mag.right == 0), left: mag.left, right: mag.right }
+    }
+    /// Saturating scale by a u64 integer.
+    pub fn scale(self, k: u64) -> Self {
+        let mag = Doublex { left: self.left, right: self.right }.scale(k);
+        Self { negative: self.negative, left: mag.left, right: mag.right }
+    }
+    /// Power by u32 exponent.
+    pub fn pow(self, exp: u32) -> Self {
+        if exp == 0 {
+            return Self::one();
+        }
+        let negative = self.negative && (exp % 2 == 1);
+        let mag = Doublex { left: self.left, right: self.right }.pow(exp);
+        Self { negative, left: mag.left, right: mag.right }
+    }
+    /// Square root (f64 approximation).
+    pub fn sqrt(&self) -> Self {
+        let v = self.to_f64();
+        Self::new(v.sqrt())
+    }
+}
+impl Add for SignedDoublex {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        self.add(other)
+    }
+}
+impl Sub for SignedDoublex {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        self.sub(other)
+    }
+}
+impl Mul for SignedDoublex {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
+        self.mul(other)
+    }
 }
 /// Atomic wrapper around Doublex.
 pub struct AtomicDoublex {
