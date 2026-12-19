@@ -1,5 +1,42 @@
+use std::fmt;
 use std::ops::{Add, Mul, Sub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+/// Result type for doublex library operations.
+pub type DoublexResult<T> = std::result::Result<T, DoublexError>;
+/// Error type for doublex library operations.
+#[derive(Debug)]
+pub enum DoublexError {
+    /// Arithmetic overflow or underflow.
+    Overflow(String),
+    /// Division or scaling failure.
+    InvalidOperation(String),
+    /// Generic arithmetic error.
+    Arithmetic(String),
+}
+impl DoublexError {
+    /// Create an overflow error.
+    pub fn overflow(msg: impl Into<String>) -> Self {
+        Self::Overflow(msg.into())
+    }
+    /// Create an invalid operation error.
+    pub fn invalid_operation(msg: impl Into<String>) -> Self {
+        Self::InvalidOperation(msg.into())
+    }
+    /// Create an arithmetic error.
+    pub fn arithmetic(msg: impl Into<String>) -> Self {
+        Self::Arithmetic(msg.into())
+    }
+}
+impl fmt::Display for DoublexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overflow(msg) => write!(f, "Overflow: {}", msg),
+            Self::InvalidOperation(msg) => write!(f, "Invalid operation: {}", msg),
+            Self::Arithmetic(msg) => write!(f, "Arithmetic error: {}", msg),
+        }
+    }
+}
+impl std::error::Error for DoublexError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Doublex {
     /// Integer part (left of decimal point).
@@ -41,6 +78,14 @@ impl Doublex {
         let left = (self.left as u128 + other.left as u128 + carry).min(Self::MAX_LEFT) as u64;
         Self { left, right }
     }
+    /// Checked add. Returns None on integer-part overflow.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        let right_sum = self.right as u128 + other.right as u128;
+        let carry = right_sum / Self::SCALE;
+        let right = (right_sum % Self::SCALE) as u64;
+        let left = self.left as u128 + other.left as u128 + carry;
+        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right }) }
+    }
     /// Saturating subtract. If self < other, returns zero.
     pub fn sub(self, other: Self) -> Self {
         if self.lt(&other) {
@@ -48,6 +93,14 @@ impl Doublex {
         }
         let (left, right) = if self.right >= other.right { (self.left - other.left, self.right - other.right) } else { (self.left - other.left - 1, Self::SCALE as u64 + self.right - other.right) };
         Self { left, right }
+    }
+    /// Checked subtract. Returns None if self < other.
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        if self.lt(&other) {
+            return None;
+        }
+        let (left, right) = if self.right >= other.right { (self.left - other.left, self.right - other.right) } else { (self.left - other.left - 1, Self::SCALE as u64 + self.right - other.right) };
+        Some(Self { left, right })
     }
     /// Saturating multiply. Uses u128 intermediates and caps the integer part.
     pub fn mul(self, other: Self) -> Self {
@@ -61,6 +114,14 @@ impl Doublex {
         let right = ((product / Self::SCALE) % Self::SCALE) as u64;
         Self { left, right }
     }
+    /// Checked multiply. Returns None on u128 intermediate overflow or left overflow.
+    pub fn checked_mul(self, other: Self) -> Option<Self> {
+        let a = self.left as u128 * Self::SCALE + self.right as u128;
+        let b = other.left as u128 * Self::SCALE + other.right as u128;
+        let product = a.checked_mul(b)?;
+        let left = product / Self::SCALE_SQ;
+        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right: ((product / Self::SCALE) % Self::SCALE) as u64 }) }
+    }
     /// Saturating scale by a u64 integer.
     pub fn scale(self, k: u64) -> Self {
         let total = self.left as u128 * Self::SCALE + self.right as u128;
@@ -71,6 +132,13 @@ impl Doublex {
         let left = (scaled / Self::SCALE).min(Self::MAX_LEFT) as u64;
         let right = (scaled % Self::SCALE) as u64;
         Self { left, right }
+    }
+    /// Checked scale. Returns None on overflow.
+    pub fn checked_scale(self, k: u64) -> Option<Self> {
+        let total = self.left as u128 * Self::SCALE + self.right as u128;
+        let scaled = total.checked_mul(k as u128)?;
+        let left = scaled / Self::SCALE;
+        if left > Self::MAX_LEFT { None } else { Some(Self { left: left as u64, right: (scaled % Self::SCALE) as u64 }) }
     }
     /// Compare two Doublex.
     pub fn cmp(&self, other: &Self) -> std::cmp::Ordering {
@@ -118,6 +186,14 @@ impl Doublex {
         }
         result
     }
+    /// Checked power. Returns None on overflow at any step.
+    pub fn checked_pow(self, exp: u32) -> Option<Self> {
+        let mut result = Self::one();
+        for _ in 0..exp {
+            result = result.checked_mul(self)?;
+        }
+        Some(result)
+    }
 }
 impl Add for Doublex {
     type Output = Self;
@@ -144,7 +220,7 @@ macro_rules! doublex {
         $crate::Doublex::new($v)
     };
 }
-/// atomic wrapper around Doublex.
+/// Atomic wrapper around Doublex.
 pub struct AtomicDoublex {
     locked: AtomicBool,
     left: AtomicU64,

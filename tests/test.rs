@@ -285,4 +285,23 @@ mod tests {
             println!("carry probe step {} = left={} right={}", i, v.left, v.right);
         }
     }
+    #[test]
+    fn test_doublex_carry_to_integer() {
+        let a = doublex!(10.1);
+        let b = doublex!(1.9);
+        let sum = a.add(b);
+        assert_eq!(sum.left, 12);
+        assert_eq!(sum.right, 0);
+        let c = doublex!(9.9);
+        let d = doublex!(0.1);
+        let sum2 = c.add(d);
+        assert_eq!(sum2.left, 10);
+        assert_eq!(sum2.right, 0);
+        // right sum exactly equals SCALE
+        let e = Doublex { left: 5, right: 500_000_000 };
+        let f = Doublex { left: 5, right: 500_000_000 };
+        let sum3 = e.add(f);
+        assert_eq!(sum3.left, 11);
+        assert_eq!(sum3.right, 0);
+    }
 }
