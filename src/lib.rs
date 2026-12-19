@@ -1,14 +1,14 @@
 use std::fmt;
 use std::ops::{Add, Mul, Sub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-/// Create a Doublex from a float literal.
+/// Create a Doublex from a decimal string literal.
 #[macro_export]
 macro_rules! doublex {
     ($v:expr) => {
         $crate::Doublex::new($v)
     };
 }
-/// Create a signed Doublex from a float literal.
+/// Create a signed Doublex from a decimal string literal.
 #[macro_export]
 macro_rules! doublex_signed {
     ($v:expr) => {
@@ -89,8 +89,12 @@ impl Doublex {
     pub fn is_zero(&self) -> bool {
         self.left.iter().all(|&v| v == 0) && self.right.iter().all(|&v| v == 0)
     }
+    /// Create from a decimal string like "123.456" or "123".
+    pub fn new(s: &str) -> Self {
+        Self::from_str(s)
+    }
     /// Create from f64.
-    pub fn new(v: f64) -> Self {
+    pub fn from_f64(v: f64) -> Self {
         if v < 0.0 || !v.is_finite() {
             return Self::zero();
         }
@@ -341,7 +345,7 @@ impl Doublex {
     /// Square root (approximated via f64).
     pub fn sqrt(&self) -> Self {
         let v = self.to_f64();
-        Self::new(v.sqrt())
+        Self::from_f64(v.sqrt())
     }
 }
 impl fmt::Display for Doublex {
@@ -380,10 +384,14 @@ impl SignedDoublex {
     pub fn is_negative(&self) -> bool {
         self.negative && !self.is_zero()
     }
+    /// Create from a decimal string like "-123.456" or "123".
+    pub fn new(s: &str) -> Self {
+        Self::from_str(s)
+    }
     /// Create from f64.
-    pub fn new(v: f64) -> Self {
+    pub fn from_f64(v: f64) -> Self {
         let negative = v < 0.0;
-        let mag = Doublex::new(v.abs());
+        let mag = Doublex::from_f64(v.abs());
         let negative = negative && !mag.is_zero();
         Self { negative, mag }
     }
@@ -499,7 +507,7 @@ impl SignedDoublex {
     /// Square root (f64 approximation).
     pub fn sqrt(&self) -> Self {
         let v = self.to_f64();
-        Self::new(v.sqrt())
+        Self::from_f64(v.sqrt())
     }
 }
 impl fmt::Display for SignedDoublex {

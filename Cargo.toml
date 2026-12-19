@@ -1,12 +1,11 @@
 [package]
 name = "doublex"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["happyboy <superhappyboy1995@gmail.com>"]
 description = "Floating-point library based on pure integer operations, solving both precision drift and floating-point performance bottlenecks."
 license = "Apache-2.0"
 repository = "https://github.com/0xhappyboy/doublex"
-
 
 [dependencies]
 

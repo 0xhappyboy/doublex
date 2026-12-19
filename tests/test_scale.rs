@@ -11,11 +11,11 @@ mod tests {
     }
     #[test]
     fn test_scale100_new_precision() {
-        let a = doublex!(0.1234567890123456789);
+        let a = doublex!("0.1234567890123456789");
         eprintln!("a: {} f64={}", a.to_string(), a.to_f64());
-        let b = doublex!(0.0000000000000000001);
+        let b = doublex!("0.0000000000000000001");
         eprintln!("b: {} f64={}", b.to_string(), b.to_f64());
-        let c = doublex!(0.9999999999999999999);
+        let c = doublex!("0.9999999999999999999");
         eprintln!("c: {} f64={}", c.to_string(), c.to_f64());
     }
     #[test]
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn test_scale100_large_integer_part() {
         let huge = Doublex::from_str("9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999");
-        let sum = huge.add(doublex!(1.0));
+        let sum = huge.add(doublex!("1.0"));
         eprintln!("huge add: {}", sum.to_string());
     }
     #[test]
@@ -116,17 +116,18 @@ mod tests {
     }
     #[test]
     fn test_scale100_fraction_roundtrip() {
-        let values: [f64; 6] = [0.1, 0.2, 0.3, 1.0 / 3.0, 2.0 / 3.0, 0.9999999999999999999];
+        let values: [&str; 6] = ["0.1", "0.2", "0.3", "0.3333333333333333", "0.6666666666666666", "0.9999999999999999999"];
         for v in values {
             let d = Doublex::new(v);
             let back = d.to_f64();
-            eprintln!("roundtrip v={} -> {} -> back={} diff={}", v, d.to_string(), back, (back - v).abs());
+            let orig: f64 = v.parse().unwrap();
+            eprintln!("roundtrip v={} -> {} -> back={} diff={}", v, d.to_string(), back, (back - orig).abs());
         }
     }
     #[test]
     fn test_scale100_chaos_bulk() {
         let mut acc = Doublex::zero();
-        let values: [f64; 8] = [0.0000000000000000001, 0.0000000000000000002, 1.0, 9_000_000_000_000_000_000.0, 0.5, 0.25, 0.125, 0.0625];
+        let values: [&str; 8] = ["0.0000000000000000001", "0.0000000000000000002", "1.0", "9000000000000000000.0", "0.5", "0.25", "0.125", "0.0625"];
         let start = std::time::Instant::now();
         for i in 0..1_000_000 {
             acc = acc.add(Doublex::new(values[i % values.len()]));

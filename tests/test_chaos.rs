@@ -6,8 +6,8 @@ mod tests {
     use std::sync::atomic::Ordering;
     #[test]
     fn test_signed_basic_ops() {
-        let a = doublex_signed!(-3.5);
-        let b = doublex_signed!(2.7);
+        let a = doublex_signed!("-3.5");
+        let b = doublex_signed!("2.7");
         let sum = a.add(b);
         let diff = a.sub(b);
         let prod = a.mul(b);
@@ -20,45 +20,45 @@ mod tests {
     }
     #[test]
     fn test_signed_cancellation() {
-        let a = doublex_signed!(10.0);
-        let b = doublex_signed!(-10.0);
+        let a = doublex_signed!("10.0");
+        let b = doublex_signed!("-10.0");
         let sum = a.add(b);
         assert!(sum.is_zero());
         assert!(!sum.is_negative());
         assert_eq!(sum.to_f64(), 0.0);
-        let c = doublex_signed!(-0.000000001);
-        let d = doublex_signed!(0.000000001);
+        let c = doublex_signed!("-0.000000001");
+        let d = doublex_signed!("0.000000001");
         assert!(c.add(d).is_zero());
     }
     #[test]
     fn test_signed_zero_sign() {
-        let z = doublex_signed!(-0.0);
+        let z = doublex_signed!("-0.0");
         assert!(z.is_zero());
         assert!(!z.is_negative());
         assert_eq!(z.to_f64(), 0.0);
     }
     #[test]
     fn test_signed_comparison() {
-        let a = doublex_signed!(-2.0);
-        let b = doublex_signed!(-1.0);
-        let c = doublex_signed!(0.0);
-        let d = doublex_signed!(1.0);
+        let a = doublex_signed!("-2.0");
+        let b = doublex_signed!("-1.0");
+        let c = doublex_signed!("0.0");
+        let d = doublex_signed!("1.0");
         assert!(a.lt(&b));
         assert!(b.lt(&c));
         assert!(c.lt(&d));
         assert!(d.gt(&a));
         assert_eq!(a.min(b.clone()), a);
         assert_eq!(a.max(b.clone()), b);
-        assert_eq!(a.abs(), doublex_signed!(2.0));
-        assert_eq!(a.neg(), doublex_signed!(2.0));
+        assert_eq!(a.abs(), doublex_signed!("2.0"));
+        assert_eq!(a.neg(), doublex_signed!("2.0"));
     }
     #[test]
     fn test_signed_pow_sign() {
-        let a = doublex_signed!(-2.0);
-        assert_eq!(a.pow(0), doublex_signed!(1.0));
-        assert_eq!(a.pow(1), doublex_signed!(-2.0));
-        assert_eq!(a.pow(2), doublex_signed!(4.0));
-        assert_eq!(a.pow(3), doublex_signed!(-8.0));
+        let a = doublex_signed!("-2.0");
+        assert_eq!(a.pow(0), doublex_signed!("1.0"));
+        assert_eq!(a.pow(1), doublex_signed!("-2.0"));
+        assert_eq!(a.pow(2), doublex_signed!("4.0"));
+        assert_eq!(a.pow(3), doublex_signed!("-8.0"));
     }
     #[test]
     fn test_signed_large_small_mix() {
@@ -77,10 +77,10 @@ mod tests {
     fn test_signed_chaos_sequential() {
         let mut acc = SignedDoublex::zero();
         let mut f_acc = 0.0f64;
-        let values: [f64; 11] = [-1234.567891234, 0.000000001, -0.000000001, 9_000_000_000.5, -9_000_000_000.5, 42.0, -42.0, 0.999999999, -0.999999999, 1.000000001, -1.000000001];
+        let values: [&str; 11] = ["-1234.567891234", "0.000000001", "-0.000000001", "9000000000.5", "-9000000000.5", "42.0", "-42.0", "0.999999999", "-0.999999999", "1.000000001", "-1.000000001"];
         for i in 0..1000 {
-            let v = values[i % values.len()];
-            let sv = doublex_signed!(v);
+            let v: f64 = values[i % values.len()].parse().unwrap();
+            let sv = doublex_signed!(values[i % values.len()]);
             acc = acc.add(sv);
             f_acc += v;
             if i % 100 == 0 {
@@ -93,13 +93,12 @@ mod tests {
     async fn test_signed_chaos_concurrent() {
         let acc = Arc::new(tokio::sync::Mutex::new(SignedDoublex::zero()));
         let mut handles = vec![];
-        let ops: [f64; 8] = [0.000000001, -0.000000001, 1.0, -1.0, 1000.5, -1000.5, 9_000_000_000.0, -9_000_000_000.0];
+        let ops: [&str; 8] = ["0.000000001", "-0.000000001", "1.0", "-1.0", "1000.5", "-1000.5", "9000000000.0", "-9000000000.0"];
         for t in 0..16 {
             let acc = Arc::clone(&acc);
             handles.push(tokio::spawn(async move {
                 for j in 0..2000 {
-                    let v = ops[(t + j) % ops.len()];
-                    let sv = doublex_signed!(v);
+                    let sv = doublex_signed!(ops[(t + j) % ops.len()]);
                     let mut guard = acc.lock().await;
                     *guard = guard.add(sv);
                 }
@@ -114,11 +113,10 @@ mod tests {
     }
     #[test]
     fn test_atomic_unsigned_chaos() {
-        let a = AtomicDoublex::new(doublex!(0.0));
-        let ops: [f64; 6] = [0.000000001, 1.0, 1000.0, 9_000_000_000.0, 0.5, 0.999999999];
+        let a = AtomicDoublex::new(doublex!("0.0"));
+        let ops: [&str; 6] = ["0.000000001", "1.0", "1000.0", "9000000000.0", "0.5", "0.999999999"];
         for i in 0..5000 {
-            let v = ops[i % ops.len()];
-            a.fetch_add(doublex!(v), Ordering::Relaxed);
+            a.fetch_add(doublex!(ops[i % ops.len()]), Ordering::Relaxed);
         }
         let final_val = a.load(Ordering::SeqCst);
         assert!(final_val.to_f64().is_finite());
@@ -126,17 +124,17 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
     async fn test_atomic_unsigned_chaos_concurrent() {
-        let a = Arc::new(AtomicDoublex::new(doublex!(0.0)));
+        let a = Arc::new(AtomicDoublex::new(doublex!("0.0")));
         let mut handles = vec![];
         for t in 0..16 {
             let a = Arc::clone(&a);
             handles.push(tokio::spawn(async move {
                 for j in 0..5000 {
                     let v = match (t + j) % 4 {
-                        0 => 0.000000001,
-                        1 => 1.0,
-                        2 => 1000.5,
-                        _ => 9_000_000_000.0,
+                        0 => "0.000000001",
+                        1 => "1.0",
+                        2 => "1000.5",
+                        _ => "9000000000.0",
                     };
                     a.fetch_add(doublex!(v), Ordering::Relaxed);
                 }
@@ -151,25 +149,25 @@ mod tests {
     }
     #[test]
     fn test_signed_unsigned_conversion_consistency() {
-        let values: [f64; 5] = [-123.456, -0.000000001, 0.0, 0.000000001, 123.456];
+        let values: [&str; 5] = ["-123.456", "-0.000000001", "0.0", "0.000000001", "123.456"];
         for v in values {
-            let u = doublex!(v.abs());
+            let u = doublex!(v.trim_start_matches('-'));
             let s = doublex_signed!(v);
             assert_eq!(u.to_string(), s.mag.to_string());
-            assert_eq!(s.negative, v < 0.0);
+            assert_eq!(s.negative, v.starts_with('-'));
         }
     }
     #[test]
     fn test_signed_sub_underflow_to_negative() {
-        let a = doublex_signed!(1.0);
-        let b = doublex_signed!(2.0);
+        let a = doublex_signed!("1.0");
+        let b = doublex_signed!("2.0");
         let diff = a.sub(b);
         assert!(diff.is_negative());
         assert!((diff.to_f64() - (-1.0)).abs() < 1e-9);
     }
     #[test]
     fn test_signed_mul_sign_chaos() {
-        let cases: [(f64, f64, f64); 6] = [(-2.0, 3.0, -6.0), (-2.0, -3.0, 6.0), (2.0, 3.0, 6.0), (2.0, -3.0, -6.0), (-0.5, 0.0, 0.0), (-0.000000001, 0.000000001, -0.000000000000000001)];
+        let cases: [(&str, &str, f64); 6] = [("-2.0", "3.0", -6.0), ("-2.0", "-3.0", 6.0), ("2.0", "3.0", 6.0), ("2.0", "-3.0", -6.0), ("-0.5", "0.0", 0.0), ("-0.000000001", "0.000000001", -0.000000000000000001)];
         for (a, b, expected) in cases {
             let prod = doublex_signed!(a).mul(doublex_signed!(b));
             assert!((prod.to_f64() - expected).abs() < 1e-12, "{} * {} = {}", a, b, prod.to_f64());
@@ -179,7 +177,7 @@ mod tests {
     fn test_extreme_signed_bulk_mixed() {
         let start = std::time::Instant::now();
         let mut acc = SignedDoublex::zero();
-        let ops: [f64; 12] = [9_000_000_000_000_000_000.0, -9_000_000_000_000_000_000.0, 0.000000001, -0.000000001, 1234.567891234, -1234.567891234, 0.999999999, -0.999999999, 1.000000001, -1.000000001, 42.0, -42.0];
+        let ops: [&str; 12] = ["9000000000000000000.0", "-9000000000000000000.0", "0.000000001", "-0.000000001", "1234.567891234", "-1234.567891234", "0.999999999", "-0.999999999", "1.000000001", "-1.000000001", "42.0", "-42.0"];
         for i in 0..2_000_000 {
             acc = acc.add(doublex_signed!(ops[i % ops.len()]));
         }
@@ -189,8 +187,8 @@ mod tests {
     #[test]
     fn test_extreme_signed_saturating_chain() {
         let start = std::time::Instant::now();
-        let mut acc = doublex_signed!(1.0);
-        let factor = doublex_signed!(1.000000001);
+        let mut acc = doublex_signed!("1.0");
+        let factor = doublex_signed!("1.000000001");
         for _ in 0..500_000 {
             acc = acc.mul(factor.clone());
         }
@@ -200,8 +198,8 @@ mod tests {
     #[test]
     fn test_extreme_unsigned_saturating_chain() {
         let start = std::time::Instant::now();
-        let mut acc = doublex!(1.0);
-        let factor = doublex!(1.000000001);
+        let mut acc = doublex!("1.0");
+        let factor = doublex!("1.000000001");
         for _ in 0..500_000 {
             acc = acc.mul(factor.clone());
         }
@@ -211,7 +209,7 @@ mod tests {
     #[test]
     fn test_extreme_signed_pow_chain() {
         let start = std::time::Instant::now();
-        let base = doublex_signed!(1.000000001);
+        let base = doublex_signed!("1.000000001");
         let mut acc = SignedDoublex::one();
         for _ in 0..100 {
             acc = acc.mul(base.pow(1000).clone());
@@ -222,7 +220,7 @@ mod tests {
     #[test]
     fn test_extreme_signed_scale_chain() {
         let start = std::time::Instant::now();
-        let mut acc = doublex_signed!(1.0);
+        let mut acc = doublex_signed!("1.0");
         for k in 0..200_000u64 {
             acc = acc.scale((k % 1000) + 1);
         }
@@ -231,7 +229,7 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 32)]
     async fn test_extreme_atomic_unsigned_32threads() {
-        let a = Arc::new(AtomicDoublex::new(doublex!(0.0)));
+        let a = Arc::new(AtomicDoublex::new(doublex!("0.0")));
         let start = std::time::Instant::now();
         let mut handles = vec![];
         for t in 0..32 {
@@ -239,11 +237,11 @@ mod tests {
             handles.push(tokio::spawn(async move {
                 for j in 0..20_000 {
                     let v = match (t + j) % 5 {
-                        0 => 0.000000001,
-                        1 => 1.0,
-                        2 => 1000.5,
-                        3 => 9_000_000_000.0,
-                        _ => 0.999999999,
+                        0 => "0.000000001",
+                        1 => "1.0",
+                        2 => "1000.5",
+                        3 => "9000000000.0",
+                        _ => "0.999999999",
                     };
                     a.fetch_add(doublex!(v), Ordering::Relaxed);
                 }
@@ -261,13 +259,12 @@ mod tests {
         let acc = Arc::new(tokio::sync::Mutex::new(SignedDoublex::zero()));
         let start = std::time::Instant::now();
         let mut handles = vec![];
-        let ops: [f64; 10] = [9_000_000_000_000_000_000.0, -9_000_000_000_000_000_000.0, 0.000000001, -0.000000001, 1234.567891234, -1234.567891234, 0.999999999, -0.999999999, 1.000000001, -1.000000001];
+        let ops: [&str; 10] = ["9000000000000000000.0", "-9000000000000000000.0", "0.000000001", "-0.000000001", "1234.567891234", "-1234.567891234", "0.999999999", "-0.999999999", "1.000000001", "-1.000000001"];
         for t in 0..32 {
             let acc = Arc::clone(&acc);
             handles.push(tokio::spawn(async move {
                 for j in 0..10_000 {
-                    let v = ops[(t + j) % ops.len()];
-                    let sv = doublex_signed!(v);
+                    let sv = doublex_signed!(ops[(t + j) % ops.len()]);
                     let mut guard = acc.lock().await;
                     *guard = guard.add(sv);
                 }
@@ -308,7 +305,7 @@ mod tests {
     #[test]
     fn test_extreme_signed_boundary_oscillation() {
         let start = std::time::Instant::now();
-        let max_mag = doublex_signed!(9_000_000_000_000_000_000.0);
+        let max_mag = doublex_signed!("9000000000000000000.0");
         let mut acc = SignedDoublex::zero();
         for i in 0..1_000_000 {
             if i % 2 == 0 {
